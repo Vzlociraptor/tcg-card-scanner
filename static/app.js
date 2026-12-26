@@ -53,7 +53,7 @@
   }
   // Must match APP_BUILD in server.py. A scanner window left open from before an update serves this new page
   // but not its new features, so say how to fix that instead of showing "not found".
-  const APP_BUILD = 10;
+  const APP_BUILD = 11;
   const RESTART_MSG = 'The scanner program running in the background is an older version than this page, so new features (like boxes) won\'t work. Close every black "TCG Card Scanner" window, then double-click Start Scanner.bat again.';
   async function api(path, body) {
     const res = await fetch(path, body === undefined ? {} : {
@@ -2044,11 +2044,13 @@
   const cents = (c, price) => c.quantity * Math.round((price || 0) * 100);
   const signed = (v) => `${v < 0 ? '−' : '+'}${money(Math.abs(v))}`;
   const count = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
-  function pricesMsg(text, cls = '') {
-    $('prices-msg').className = `prices-msg ${cls}`;
-    $('prices-msg').querySelector('p').textContent = text;
-    $('prices-msg').hidden = !text;
+  function dialogMsg(id, text, cls) {
+    $(id).className = `prices-msg ${cls}`;
+    $(id).querySelector('p').textContent = text;
+    $(id).hidden = !text;
   }
+  const SHEET_TOO_OLD = 'Your Google Sheet needs the newer connector script first. It takes about a minute: open Settings and follow "Update the connector".';
+  const pricesMsg = (text, cls = '') => dialogMsg('prices-msg', text, cls);
   function pricesView(result) {
     $('prices-result').hidden = !result;
     $('prices-apply').hidden = !result;
@@ -2059,7 +2061,7 @@
   function pricesOutdated() {
     markSheetOutdated(true);
     pricesView(false);
-    pricesMsg('Your Google Sheet needs the newer connector script first. It takes about a minute: open Settings and follow "Update the connector".', 'bad');
+    pricesMsg(SHEET_TOO_OLD, 'bad');
     $('prices-settings').hidden = false;
   }
   function newPrice(c) {
@@ -2169,6 +2171,192 @@
   $('prices-dialog').addEventListener('cancel', (e) => { if (pu.saving) e.preventDefault(); });
   $('prices-dialog').addEventListener('close', () => { if (!$('prices-dialog').open) pu.turn += 1; }); // unless opened again already
   $('prices-settings').addEventListener('click', () => { $('prices-dialog').close(); $('open-settings').click(); });
+
+  // ------------------------------------------------------------------ export for Mana Pool
+  // Makes a file for Mana Pool's seller import. The server looks up each card's listing number (it stands for the card in
+  // one printing, condition and language) and the lowest price there. Nothing is uploaded: the user does that.
+  const MP_FLOOR = 0.15; // the lowest price Mana Pool allows
+  const mp = { cards: [], listings: [], typed: new Map(), ticked: new Map(), otherGames: 0, turn: 0, opts: { price: 'mine', pct: 100, min: MP_FLOOR } };
+  try {
+    const saved = JSON.parse(localStorage.getItem('manapool')) || {};
+    if (saved.price === 'low') mp.opts.price = 'low';
+    if (saved.pct >= 1 && saved.pct <= 500) mp.opts.pct = saved.pct;
+    if (saved.min >= MP_FLOOR && saved.min < 10000) mp.opts.min = saved.min;
+  } catch (e) { /* keep the defaults */ }
+  const mpMsg = (text, cls = '') => dialogMsg('mp-msg', text, cls);
+  function mpView(view) { // 'list', 'saved' or '' (only the message)
+    $('mp-result').hidden = view !== 'list';
+    $('mp-save').hidden = view !== 'list';
+    $('mp-next').hidden = view !== 'saved';
+    $('mp-back').hidden = view !== 'saved';
+    $('mp-rest').hidden = view !== 'list' || !$('mp-rest').textContent;
+    $('mp-settings').hidden = true;
+    $('mp-close').textContent = view === 'list' ? 'Cancel' : 'Close';
+  }
+  async function openManaPool() {
+    const turn = mp.turn += 1;
+    mp.typed.clear();
+    mp.ticked.clear();
+    $('mp-rest').textContent = '';
+    mpView('');
+    mpMsg('Looking up your Magic cards on Mana Pool…', 'busy');
+    $('mp-dialog').showModal();
+    try {
+      const r = await api('/api/manapool', {});
+      if (turn !== mp.turn) return;
+      if (r.sheetOutdated) {
+        markSheetOutdated(true);
+        mpMsg(SHEET_TOO_OLD, 'bad');
+        $('mp-settings').hidden = false;
+        return;
+      }
+      mp.cards = r.cards.map((c) => ({ ...c, quantity: Math.floor(c.quantity) })).filter((c) => c.quantity > 0);
+      mp.otherGames = r.otherGames;
+      if (!mp.cards.length) {
+        mpMsg(`There are no Magic cards in your ${r.source === 'sheet' ? 'sheet' : 'collection'} yet. Mana Pool only sells Magic.`);
+        return;
+      }
+      const boxes = [...new Set(mp.cards.map((c) => c.box))].sort((a, b) => (!a) - (!b) || a.localeCompare(b, 'en', { numeric: true }));
+      const copies = (list) => list.reduce((s, c) => s + c.quantity, 0);
+      $('mp-box').innerHTML = `<option value="all">All boxes (${copies(mp.cards)})</option>`
+        + boxes.map((b, i) => `<option value="${i}">${b ? esc(b) : 'No box'} (${copies(mp.cards.filter((c) => c.box === b))})</option>`).join('');
+      mp.boxes = boxes;
+      $('mp-price').value = mp.opts.price;
+      $('mp-pct').value = mp.opts.pct;
+      $('mp-min').value = mp.opts.min.toFixed(2);
+      renderManaPool();
+    } catch (e) { if (turn === mp.turn) mpMsg(e.message, 'bad'); }
+  }
+  // What a listing costs by the chosen rule, and anything the user should know about it. "check" starts it unticked.
+  function mpPrice(l) {
+    const { price, pct, min } = mp.opts;
+    const mine = l.prices.length ? Math.max(...l.prices) : null;
+    const useLow = l.low != null && (price === 'low' || mine == null);
+    const base = useLow ? l.low : mine;
+    const auto = base == null ? null : Math.max(min, conditionPrice(base, pct));
+    const notes = [];
+    let check = false;
+    if (l.theirName && !sameName(l.theirName, l.name)) notes.push(`Mana Pool calls it ${l.theirName}`);
+    if (mine == null) { check = true; notes.push(useLow ? 'No saved price, so this is from the lowest there' : 'No saved price: type one'); }
+    if (price === 'low' && !useLow && mine != null) notes.push('Nobody else sells it, so this is from your price');
+    if (!useLow && new Set(l.prices).size > 1) notes.push(`Saved at ${money(Math.min(...l.prices))} to ${money(mine)}, so the highest counts`);
+    if (!useLow && mine != null && l.language && l.language !== 'English') { check = true; notes.push(`${l.language} card: your price may be the English one's`); }
+    if (useLow && mine != null && l.low < mine / 2 && mine - l.low >= 1) { check = true; notes.push('The lowest there is less than half your price'); }
+    if (auto != null && l.low != null && auto > l.low * 3 && auto - l.low >= 1) notes.push('Over 3 times the lowest there. Mana Pool may hide cards priced far too high');
+    return { mine, auto, check, notes };
+  }
+  const sameName = (a, b) => {
+    const plain = (s) => s.split(' // ')[0].normalize('NFD').toLowerCase().replace(/[^a-z0-9]/g, '');
+    return plain(a) === plain(b);
+  };
+  function mpRefresh(l) {
+    l.list = mp.typed.get(l.sku) ?? l.auto;
+    l.on = l.list != null && (mp.ticked.get(l.sku) ?? (mp.typed.has(l.sku) || !l.check));
+  }
+  function renderManaPool() {
+    const pick = $('mp-box').value;
+    const cards = pick === 'all' ? mp.cards : mp.cards.filter((c) => c.box === mp.boxes[pick]);
+    const groups = new Map(); // rows of the same card become one listing
+    for (const c of cards) {
+      if (!c.sku) continue;
+      if (!groups.has(c.sku)) groups.set(c.sku, { ...c, quantity: 0, prices: [], boxIds: [] });
+      const l = groups.get(c.sku);
+      l.quantity += c.quantity;
+      if (c.price > 0) l.prices.push(c.price);
+      if (c.boxId) l.boxIds.push(c.boxId);
+    }
+    mp.listings = [...groups.values()];
+    for (const l of mp.listings) { Object.assign(l, mpPrice(l)); mpRefresh(l); }
+    mp.listings.sort((a, b) => (b.list ?? 1e9) - (a.list ?? 1e9) || a.name.localeCompare(b.name));
+    const rest = [];
+    const none = cards.filter((c) => !c.sku);
+    if (none.length) {
+      rest.push(`${count(none.length, 'row')} can't be listed: ${none.slice(0, 8).map((c) => `${c.name || `row ${c.row}`} (${c.problem})`).join(', ')}${none.length > 8 ? ` and ${none.length - 8} more` : ''}.`);
+    }
+    if (mp.otherGames) rest.push(`${count(mp.otherGames, 'row')} of other games ${mp.otherGames === 1 ? 'is' : 'are'} left out, because Mana Pool only sells Magic.`);
+    $('mp-rest').textContent = rest.join(' ');
+    mpView('list');
+    mpMsg('');
+    $('mp-rows').innerHTML = mp.listings.map((l, i) => {
+      const about = [[l.setCode, l.number && `#${l.number}`].filter(Boolean).join(' '), l.printing, l.condition,
+        l.language !== 'English' && l.language, l.boxIds.slice(0, 3).join(', ') + (l.boxIds.length > 3 ? ', …' : '')].filter(Boolean).join(' · ');
+      return `<tr data-i="${i}"><td><input type="checkbox" id="mp-${i}"></td>
+        <td><label for="mp-${i}">${esc(l.name)}<br><span class="muted small">${esc(about)}</span>${l.notes.length ? `<br><span class="note small">${esc(l.notes.join('. '))}</span>` : ''}</label></td>
+        <td class="num">${l.quantity}</td><td class="num">${money(l.mine)}</td><td class="num">${money(l.low)}</td>
+        <td class="num"><input type="number" min="${MP_FLOOR}" step="0.01" aria-label="Price for ${esc(l.name)}"></td></tr>`;
+    }).join('');
+    updateManaPool();
+  }
+  function updateManaPool() {
+    $('mp-rows').querySelectorAll('tr').forEach((tr) => {
+      const l = mp.listings[tr.dataset.i];
+      const [box, price] = tr.querySelectorAll('input');
+      box.checked = l.on;
+      box.disabled = l.list == null;
+      tr.classList.toggle('off', !l.on);
+      if (price !== document.activeElement) price.value = l.list == null ? '' : l.list.toFixed(2);
+    });
+    const on = mp.listings.filter((l) => l.on);
+    const copies = on.reduce((s, l) => s + l.quantity, 0);
+    const sum = on.reduce((s, l) => s + cents(l, l.list), 0) / 100;
+    // Their fees: 5% of each card (at most $50) and 2.9% + 30¢ of each order for the card payment.
+    const left = on.reduce((s, l) => s + l.quantity * (l.list - Math.min(50, l.list * 0.05) - l.list * 0.029), 0);
+    $('mp-all').checked = on.length > 0 && on.length === mp.listings.length;
+    $('mp-all').indeterminate = on.length > 0 && on.length < mp.listings.length;
+    $('mp-sum').innerHTML = `${count(copies, 'card')} in ${count(on.length, 'listing')}, <b>${money(sum)}</b> in all`;
+    $('mp-fees').textContent = `If all of them sell, about ${money(left)} is left after Mana Pool's fees (5% of the price and 2.9% for the card payment), minus 30¢ per order and your postage.`;
+    $('mp-save').textContent = `Save file with ${count(copies, 'card')}`;
+    $('mp-save').disabled = !on.length;
+  }
+  $('mp-rows').addEventListener('change', (e) => {
+    const l = mp.listings[e.target.closest('tr').dataset.i];
+    if (e.target.type === 'checkbox') mp.ticked.set(l.sku, e.target.checked);
+    else {
+      const v = Math.round(Number(e.target.value) * 100) / 100;
+      if (e.target.value.trim() && v > 0) mp.typed.set(l.sku, Math.max(MP_FLOOR, v));
+      else mp.typed.delete(l.sku); // emptied: back to the price by the rule
+    }
+    mpRefresh(l);
+    updateManaPool();
+    if (e.target.type === 'number') e.target.value = l.list == null ? '' : l.list.toFixed(2);
+  });
+  $('mp-all').addEventListener('change', (e) => {
+    for (const l of mp.listings) { mp.ticked.set(l.sku, e.target.checked); mpRefresh(l); }
+    updateManaPool();
+  });
+  for (const id of ['mp-price', 'mp-pct', 'mp-min']) {
+    $(id).addEventListener('change', () => {
+      const pct = Math.round(Number($('mp-pct').value));
+      const min = Math.round(Number($('mp-min').value) * 100) / 100;
+      mp.opts = { price: $('mp-price').value, pct: pct >= 1 && pct <= 500 ? pct : 100, min: min < 10000 ? Math.max(MP_FLOOR, min) : MP_FLOOR };
+      $('mp-pct').value = mp.opts.pct;
+      $('mp-min').value = mp.opts.min.toFixed(2);
+      localStorage.setItem('manapool', JSON.stringify(mp.opts));
+      renderManaPool();
+    });
+  }
+  $('mp-box').addEventListener('change', renderManaPool);
+  $('mp-save').addEventListener('click', () => {
+    const on = mp.listings.filter((l) => l.on);
+    const pick = $('mp-box').value;
+    const box = pick === 'all' ? '' : `-${(mp.boxes[pick] || 'no-box').replace(/[^\p{L}\p{N}]+/gu, '-')}`;
+    const now = new Date();
+    const two = (n) => String(n).padStart(2, '0');
+    const name = `mana-pool${box}-${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}.csv`;
+    const rows = on.map((l) => `${l.sku},${l.quantity},${l.list.toFixed(2)}`);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([['TCGplayer Id,Total Quantity,My Store Price', ...rows, ''].join('\n')], { type: 'text/csv' }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    mpView('saved');
+    mpMsg(`Saved ${count(on.reduce((s, l) => s + l.quantity, 0), 'card')} to ${name}. Nothing is for sale yet. Next:`, 'ok');
+  });
+  $('mp-back').addEventListener('click', () => { mpMsg(''); mpView('list'); });
+  $('open-mp').addEventListener('click', openManaPool);
+  $('mp-close').addEventListener('click', () => $('mp-dialog').close());
+  $('mp-dialog').addEventListener('close', () => { if (!$('mp-dialog').open) mp.turn += 1; });
+  $('mp-settings').addEventListener('click', () => { $('mp-dialog').close(); $('open-settings').click(); });
 
   // ------------------------------------------------------------------ settings
   $('open-settings').addEventListener('click', async () => {

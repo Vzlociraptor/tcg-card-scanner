@@ -16,6 +16,7 @@
       <span class="chip" id="chip-ocr">Reader: loading…</span>
     </div>
     <button class="btn ghost" id="open-prices" type="button">Update prices</button>
+    <button class="btn ghost" id="open-mp" type="button">Export for Mana Pool</button>
     <button class="btn ghost" id="open-settings" type="button">Settings</button>
   </header>
   <div class="warn-banner restart-banner" id="restart-banner" role="alert" hidden></div>
@@ -308,6 +309,44 @@
         <button class="btn" type="button" id="prices-settings" hidden>Open Settings</button>
         <button class="btn" type="button" id="prices-close">Close</button>
         <button class="btn primary" type="button" id="prices-apply" hidden></button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="mp-dialog" aria-labelledby="mp-title">
+    <div class="settings-body">
+      <h2 id="mp-title">Export for Mana Pool</h2>
+      <div class="prices-msg" id="mp-msg" role="status"><span class="spinner" aria-hidden="true"></span><p></p></div>
+      <div id="mp-result" hidden>
+        <div class="mp-options">
+          <label>Box<select id="mp-box"></select></label>
+          <label>Price<select id="mp-price"><option value="mine">Your saved price</option><option value="low">Lowest on Mana Pool</option></select></label>
+          <label>Percent of it<span class="pct-input"><input type="number" id="mp-pct" min="1" max="500" step="1"> %</span></label>
+          <label>Never below<span class="pct-input">$ <input type="number" id="mp-min" min="0.15" step="0.05"></span></label>
+        </div>
+        <p class="prices-sum" id="mp-sum"></p>
+        <p class="muted small" id="mp-fees"></p>
+        <div class="price-list">
+          <table>
+            <thead><tr><th><input type="checkbox" id="mp-all" aria-label="All cards"></th><th>Card</th><th class="num">Qty</th><th class="num">Your price</th><th class="num" title="The lowest price on Mana Pool right now for the same printing and language, in this condition or better">Lowest there</th><th class="num">List it at</th></tr></thead>
+            <tbody id="mp-rows"></tbody>
+          </table>
+        </div>
+        <p class="muted small">Shipping isn't in the file, because Mana Pool sets it for every seller and adds it to the buyer's order. See their <a href="https://manapool.com/shipping-rates" target="_blank" rel="noopener">shipping rates</a>. Large orders ship free for the buyer, so leave room in your prices for that postage.</p>
+      </div>
+      <p class="muted small" id="mp-rest" hidden></p>
+      <div id="mp-next" hidden>
+        <ol>
+          <li>Open <a href="https://manapool.com/seller/inventory/import" target="_blank" rel="noopener">Mana Pool's import page</a>, signed in to your seller account, and pick the file. It's in your Downloads folder.</li>
+          <li>If you've listed any of these cards there before, choose to <b>update</b> your listings. Adding to them would count the same cards twice.</li>
+          <li>Check a few cards in your Mana Pool inventory before you turn on <b>Singles are live</b>.</li>
+        </ol>
+      </div>
+      <div class="actions end">
+        <button class="btn" type="button" id="mp-settings" hidden>Open Settings</button>
+        <button class="btn" type="button" id="mp-back" hidden>Back to the list</button>
+        <button class="btn" type="button" id="mp-close">Close</button>
+        <button class="btn primary" type="button" id="mp-save" hidden></button>
       </div>
     </div>
   </dialog>
