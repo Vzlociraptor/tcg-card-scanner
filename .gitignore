@@ -1,0 +1,5 @@
+# Your collection, settings, private key and card pictures: never share these
+data/
+
+__pycache__/
+*.pyc
