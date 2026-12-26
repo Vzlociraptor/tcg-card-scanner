@@ -1,6 +1,6 @@
 # TCG Card Scanner
 
-Scan Pokémon, Magic: The Gathering, Digimon and One Piece cards with your webcam, confirm the match, and add a row to a Google Sheet with the card's name, set, number, printing, condition, language and TCGplayer Market Price. It can also give each card a storage-box number (A0001, A0002, …) and records color identity, card type, subtype and mana value (or cost), so you can search your collection when building a deck. **Update prices** brings the prices of all your saved cards up to date.
+Scan Pokémon, Magic: The Gathering, Digimon and One Piece cards with your webcam, confirm the match, and add a row to a Google Sheet with the card's name, set, number, printing, condition, language and TCGplayer Market Price. It can also give each card a storage-box number (A0001, A0002, …) and records color identity, card type, subtype and mana value (or cost), so you can search your collection when building a deck. **Update prices** brings the prices of all your saved cards up to date, and **Export for Mana Pool** makes a file for selling your Magic cards there.
 
 Everything runs on your computer. There are no accounts, API keys or subscriptions. It needs an internet connection to look up cards and prices.
 
@@ -72,6 +72,33 @@ Click **Update prices** at the top of the scanner. It reads the cards in your Go
 - Cards without a price at TCGplayer that day keep the one they have. So do cards without a TCGplayer Product ID, for example rows you typed in yourself.
 - Cards in another language start out unticked, because the price is for the English card. Japanese Pokémon cards have prices of their own.
 - `collection.csv` gets the same new prices. If no Google Sheet is connected, only that file is updated. The version from before the last update is kept as `collection-before-price-update.csv`.
+
+## Selling on Mana Pool
+
+[Mana Pool](https://manapool.com) is a marketplace for Magic cards. Click **Export for Mana Pool** at the top of the scanner to turn the Magic cards in your sheet into a file that its seller import can read. Your sheet can't be uploaded as it is: Mana Pool goes by TCGplayer's *SKU*, a number for one card in one printing, condition and language, and the **TCGplayer Product ID** in your sheet only stands for the card. The scanner looks up the right number for each one.
+
+1. Choose a **box** (or all of them) and how to price the cards, then check the list. Untick what you don't want to sell.
+2. Click **Save file**. It goes to your Downloads folder.
+3. Upload it at [manapool.com/seller/inventory/import](https://manapool.com/seller/inventory/import), signed in to your seller account. For your first time, tick only a few cards and check how they arrive.
+
+Nothing is for sale until you upload the file yourself. The scanner has no access to your Mana Pool account and changes nothing in your sheet.
+
+**Price.** Each card gets its own price, and the file holds exactly what the **List it at** column shows:
+
+- **Your saved price** is the price in your sheet. Run **Update prices** first if it's old.
+- **Lowest on Mana Pool** is the lowest price there right now for the same printing and language, in the same condition or better. If nobody else sells the card, your saved price is used.
+- **Percent of it** makes every price higher or lower, and **Never below** sets your lowest price. Mana Pool doesn't allow less than $0.15.
+- You can type another price for any card. Empty the field to go back.
+- Cards that need a look start out unticked: no saved price, a card in another language (your price may be the English card's), or a lowest price that is less than half of yours.
+- Rows of the same card in the same condition become one listing. If you saved them at different prices, the highest counts.
+
+**Shipping** isn't in the file. Mana Pool sets the same rates for all sellers and adds them to the buyer's order; see its [shipping rates](https://manapool.com/shipping-rates). Large orders ship free for the buyer ($60 or more in December 2026), so leave room in your prices for that postage.
+
+**Good to know**
+
+- If you've listed any of the cards there before, choose to *update* your listings when you import. *Adding* counts the same cards twice.
+- Cards you sell don't leave your sheet by themselves. Delete the row or lower its quantity before the next export.
+- Cards the scanner can't match are named under the list, with the reason. Rows you typed yourself need the card's name, **Set Code** and **Card #**, or its TCGplayer Product ID.
 
 ## Storage boxes and box IDs
 
@@ -189,6 +216,7 @@ The scanner reads each picture and suggests the card, with the box, condition an
 - **Price by condition:** for other conditions the scanner fills in a percentage of the Market Price. The defaults are Lightly Played 85%, Moderately Played 70%, Heavily Played 50% and Damaged 30%. These are estimates: change them under **Settings → Price by condition**. The note under the price shows the math, and you can still type any price before adding the card. The sheet's price column holds the price you add, until you use **Update prices**. Sheets made before this change call that column "Market Price (USD)"; you can rename the header to "Price (USD)".
 - **Pokémon, Digimon and One Piece card lists:** TCGplayer's catalog via tcgcsv.com. Pokémon has English and Japanese cards, the other two English only.
 - **Magic card lookup:** [Scryfall](https://scryfall.com) (free), which links every card to its TCGplayer product.
+- **Mana Pool export:** Mana Pool's public catalog. The scanner sends it card numbers only (TCGplayer's or Scryfall's), not your prices or quantities.
 - **Text reading:** [Tesseract.js](https://tesseract.projectnaptha.com/), which runs in your browser. The scanner doesn't send card images anywhere: to compare versions, it downloads TCGplayer's and Scryfall's pictures and does the comparing on your computer. Rapid-scan pictures are saved in `data/scans` until you review them, so if the scanner's folder is inside OneDrive (or another synced folder), OneDrive uploads them to your account like any other file.
 
 ## Troubleshooting
@@ -210,7 +238,8 @@ The scanner reads each picture and suggests the card, with the box, condition an
 | "Google Sheet failed" | Open Settings and click **Save & test**. If you edited the script, redeploy it with **Manage deployments → Edit → New version**. The card is still saved in `data/collection.csv`. |
 | "Google Sheet: update connector" | Your sheet's connector script is older than the scanner. See **Updating the connector** above. |
 | "collection.csv is open in another program" | Close it in Excel, then click **Add to sheet** again. No box numbers are used up by the failed add. If it happened while updating prices, your Google Sheet has the new prices and only the file still has the old ones. |
-| Update prices says "The card lists are still loading" | The scanner was just started. Try again in a minute. |
+| Update prices or Export for Mana Pool says "The card lists are still loading" | The scanner was just started. Try again in a minute. |
+| Export for Mana Pool says "Mana Pool's card list can't be reached" | Check your internet connection. If it works, Mana Pool may be busy: try again in a few minutes. |
 | "data/boxes.json can't be read" | The box list file is damaged. Restore it from a backup, or fix it in a text editor. It looks like `{"current": "A", "boxes": [{"name": "A", "next": 141}]}`. |
 | Box numbers are off (for example after removing cards) | **Manage boxes** → change the box's **Next number**. |
 | Banner: "The scanner program running in the background is an older version than this page" (or a new feature says "not found") | A scanner window from before an update is still open. Close every black "TCG Card Scanner" window, then double-click **Start Scanner.bat** again. |
@@ -228,7 +257,7 @@ The scanner reads each picture and suggests the card, with the box, condition an
 
 ## Good to know
 
-This is a hobby project. It isn't affiliated with or endorsed by TCGplayer, tcgcsv.com, Scryfall, Wizards of the Coast, The Pokémon Company, Nintendo, Bandai or Google. Card names and pictures belong to their owners, and none are included here: the scanner downloads them when you use it. Prices are estimates, so check them before you buy, sell or trade.
+This is a hobby project. It isn't affiliated with or endorsed by TCGplayer, Mana Pool, tcgcsv.com, Scryfall, Wizards of the Coast, The Pokémon Company, Nintendo, Bandai or Google. Card names and pictures belong to their owners, and none are included here: the scanner downloads them when you use it. Prices are estimates, so check them before you buy, sell or trade.
 
 ## License
 

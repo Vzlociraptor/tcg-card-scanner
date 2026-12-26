@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Raised whenever the page and the server change together. The page compares it with its own number, so a
 # scanner window left running from before an update is noticed instead of failing with "not found".
-APP_BUILD = 10
+APP_BUILD = 11
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(ROOT, "static")
@@ -55,6 +55,7 @@ PORT = int(os.environ.get("TCG_SCANNER_PORT", "8765"))
 USER_AGENT = "TCGCardScanner/1.0 (personal collection tool)"
 TCGCSV = "https://tcgcsv.com/tcgplayer"
 SCRYFALL = "https://api.scryfall.com"
+MANAPOOL = "https://manapool.com/api/v1/products/singles"
 POKEMON_CATEGORIES = {3: "English", 85: "Japanese"}
 MTG_CATEGORY = 1
 DAY = 24 * 3600
@@ -100,6 +101,10 @@ def http_get_json(url, timeout=30, retries=3):
                 with _scryfall_lock:
                     for kind in _scryfall_next:
                         _scryfall_next[kind] = max(_scryfall_next[kind], time.time() + 31)
+                continue
+            wait = str(e.headers.get("Retry-After") or "")
+            if e.code == 429 and wait.isdigit():
+                time.sleep(min(int(wait) + 1, 60))
                 continue
         except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
             last_err = e
@@ -1668,6 +1673,13 @@ class Boxes:
         first = cls.label(name, start)
         return first if count == 1 else f"{first}–{cls.label(name, start + count - 1)}"
 
+    @staticmethod
+    def name_of(box_id):
+        """The box a Box ID belongs to: "A0141–A0156" -> "A", "Box2-0001" -> "Box2"."""
+        first = box_id.split("–")[0].strip()
+        m = re.match(r"^(.*\d)-\d{4,6}$", first) or re.match(r"^(.*\D)\d{4,6}$", first)
+        return m.group(1) if m else first
+
     def state(self):
         with self.lock:
             return self._public(self._load())
@@ -2101,17 +2113,21 @@ def sheet_action(body):
     return res if SHEET_STATE["version"] >= SHEET_CONNECTOR_VERSION else None
 
 
+def recorded_cards():
+    """Where the cards are kept ("sheet" or "csv") and all of them, or None if the connector has to be updated first."""
+    if load_config().get("sheetUrl"):
+        res = sheet_action({"action": "cards"})
+        return "sheet", None if res is None else res["cards"]
+    with CSV_LOCK:
+        return "csv", csv_cards()
+
+
 def current_prices():
     """Every recorded card with its saved price and today's. Changes nothing."""
     lookup = PriceLookup()
-    if load_config().get("sheetUrl"):
-        res = sheet_action({"action": "cards"})
-        if res is None:
-            return {"ok": False, "sheetOutdated": True}
-        source, cards = "sheet", res["cards"]
-    else:
-        with CSV_LOCK:
-            source, cards = "csv", csv_cards()
+    source, cards = recorded_cards()
+    if cards is None:
+        return {"ok": False, "sheetOutdated": True}
     lookup.add_prices(cards)
     return {"ok": True, "source": source, "cards": cards, "failedSets": len(lookup.failed)}
 
@@ -2159,6 +2175,109 @@ def save_prices(source, changes):
         log("collection.csv prices not updated:", repr(e))
         result["csvError"] = f"collection.csv still has the old prices: {e}"
     return result
+
+
+# --------------------------------------------------------------------------- export for Mana Pool
+# Mana Pool's seller import wants TCGplayer's SKU, a number for one card in one printing, condition and language. The
+# product number in the sheet only stands for the card. Mana Pool's public catalog, which needs no account, has both.
+
+MANAPOOL_CONDITIONS = {"near mint": "NM", "lightly played": "LP", "moderately played": "MP", "heavily played": "HP",
+                       "damaged": "DMG"}  # best first
+MANAPOOL_PRINTINGS = {"normal": "NF", "foil": "FO", "foil etched": "EF"}
+MANAPOOL_LANGUAGES = {"": "EN", "english": "EN", "japanese": "JA", "german": "DE", "french": "FR", "italian": "IT",
+                      "spanish": "ES", "portuguese": "PT", "korean": "KO", "chinese (simplified)": "CS",
+                      "chinese (traditional)": "CT", "russian": "RU"}
+
+
+def manapool_catalog(field, ids, language):
+    """Mana Pool's cards for these TCGplayer product numbers (tcgplayer_ids) or Scryfall numbers (scryfall_ids).
+    It answers for one language at a time."""
+    found, ids = defaultdict(list), sorted(i for i in ids if field != "tcgplayer_ids" or 0 < int(i) < 2 ** 31)
+
+    def ask(k):  # it answers for 100 cards at a time
+        query = urllib.parse.urlencode([(field, i) for i in ids[k:k + 100]] + [("languages", language)])
+        return http_get_json(f"{MANAPOOL}?{query}")["data"]
+
+    try:
+        with ThreadPoolExecutor(3) as pool:
+            answers = list(pool.map(ask, range(0, len(ids), 100)))
+    except Exception as e:  # noqa: BLE001
+        log("Mana Pool lookup failed:", repr(e))
+        raise RuntimeError("Mana Pool's card list can't be reached right now. Check your internet connection and try again.")
+    for cards in answers:
+        for card in cards:
+            keys = [card.get("tcgplayer_product_id")] if field == "tcgplayer_ids" else {card.get("scryfall_id"), *(card.get("scryfall_ids") or [])}
+            for key in keys:
+                found[str(key)].append(card)
+    return found
+
+
+def scryfall_id(card):
+    """For cards without a product number (etched foils, rows typed by hand): found by set and number, if the name fits."""
+    if not re.match(r"^\w{2,8}$", card["setCode"]) or not re.match(r"^[^/?#%\s]{1,10}$", card["number"]) or not card["name"]:
+        return None
+    try:
+        c = http_get_json(f"{SCRYFALL}/cards/{urllib.parse.quote(card['setCode'].lower(), safe='')}/{urllib.parse.quote(card['number'], safe='')}")
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    names = {norm(n) for n in [c["name"], *c["name"].split(" // "), *shown_names(c)]}
+    return c["id"] if norm(card["name"]) in names else None
+
+
+def manapool_listing(card, matches):
+    """The listing on Mana Pool that fits a recorded card: its number and the lowest price there, or what is wrong."""
+    condition = MANAPOOL_CONDITIONS.get(card["condition"].lower())
+    printing = MANAPOOL_PRINTINGS.get(card["printing"].lower())
+    language = MANAPOOL_LANGUAGES.get(card["language"].lower())
+    for value, what in ((condition, "condition"), (printing, "printing"), (language, "language")):
+        if not value:
+            return {"problem": f"its {what} is \"{card[what]}\"" if card[what] else f"it has no {what}"}
+    if not matches:
+        return {"problem": "Mana Pool doesn't have it" + (f" in {card['language']}" if language != "EN" else "")}
+    order = list(MANAPOOL_CONDITIONS.values())
+    for match in matches:
+        same = [v for v in match["variants"] if v["finish_id"] == printing and v["language_id"] == language and v.get("tcgplayer_sku_id")]
+        mine = next((v for v in same if v["condition_id"] == condition), None)
+        if mine:
+            # A better copy for less money is competition too.
+            lows = [v["low_price"] for v in same if v.get("low_price") and v.get("available_quantity")
+                    and v["condition_id"] in order[:order.index(condition) + 1]]
+            return {"sku": mine["tcgplayer_sku_id"], "low": min(lows) / 100 if lows else None, "theirName": match["name"]}
+    kind = " ".join(x for x in (card["language"] if language != "EN" else "", card["printing"].lower()) if x)
+    return {"problem": f"Mana Pool doesn't have a {kind} version"}
+
+
+def manapool_export():
+    """Every recorded Magic card with its listing number and the lowest price on Mana Pool. Changes nothing."""
+    other_games = PriceLookup().where
+    source, cards = recorded_cards()
+    if cards is None:
+        return {"ok": False, "sheetOutdated": True}
+    magic = [c for c in cards if not c["productId"] or int(c["productId"]) not in other_games]
+    by_language, asked = defaultdict(list), {}
+    for c in magic:
+        by_language[MANAPOOL_LANGUAGES.get(c["language"].lower(), "EN")].append(c)
+        c["box"] = Boxes.name_of(c["boxId"])
+    for language, group in by_language.items():
+        found = manapool_catalog("tcgplayer_ids", {c["productId"] for c in group if c["productId"]}, language)
+        left = []
+        for c in group:
+            if found.get(c["productId"]):
+                c.update(manapool_listing(c, found[c["productId"]]))
+                continue
+            left.append((c, key := (c["setCode"], c["number"], c["name"])))
+            if key not in asked:
+                try:
+                    asked[key] = scryfall_id(c)
+                except Exception as e:  # noqa: BLE001
+                    log("Scryfall lookup failed:", repr(e))
+                    asked[key] = "failed"
+        found = manapool_catalog("scryfall_ids", {asked[key] for _, key in left} - {None, "failed"}, language)
+        for c, key in left:
+            c.update({"problem": "it couldn't be looked up just now"} if asked[key] == "failed" else manapool_listing(c, found.get(asked[key])))
+    return {"ok": True, "source": source, "cards": magic, "otherGames": len(cards) - len(magic)}
 
 
 def apps_script_source(secret):
@@ -2328,6 +2447,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True})
             if path == "/api/current-prices":
                 return self._send(200, current_prices())
+            if path == "/api/manapool":
+                return self._send(200, manapool_export())
             if path == "/api/save-prices":
                 return self._send(200, save_prices(body.get("source"), body.get("changes") or []))
             if path == "/api/test-sheet":
