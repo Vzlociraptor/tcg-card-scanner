@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TCG Card Scanner</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>TCG Card Scanner</h1>
+    <div class="chips">
+      <span class="chip" id="chip-cards" title="">Card lists: loading…</span>
+      <span class="chip" id="chip-sheet">Google Sheet: not connected</span>
+      <span class="chip" id="chip-ocr">Reader: loading…</span>
+    </div>
+    <button class="btn ghost" id="open-prices" type="button">Update prices</button>
+    <button class="btn ghost" id="open-settings" type="button">Settings</button>
+  </header>
+  <div class="warn-banner restart-banner" id="restart-banner" role="alert" hidden></div>
+
+  <main class="layout">
+    <section class="pane camera-pane" aria-label="Camera">
+      <div class="modes" role="radiogroup" aria-label="Scanning mode">
+        <button type="button" role="radio" data-mode="single">One at a time</button>
+        <button type="button" role="radio" data-mode="rapid">Rapid scan</button>
+        <button type="button" role="radio" data-mode="review">Review <b id="review-count" hidden>0</b></button>
+      </div>
+
+      <div class="video-wrap" id="video-wrap" data-modes="single rapid">
+        <video id="video" autoplay playsinline muted></video>
+        <div class="guide" id="guide"><span>Fit the card inside this outline</span></div>
+        <div class="focus-meter" id="focus-meter" hidden title="How readable the card's text is right now">
+          <span id="focus-label">Sharpness</span><b><i id="focus-bar"></i></b>
+        </div>
+        <div class="rapid-badge" id="rapid-badge" hidden></div>
+        <div class="flash" id="flash"></div>
+        <div class="camera-msg" id="camera-msg">Starting camera…</div>
+      </div>
+
+      <div class="review-stage" data-modes="review" id="review-stage">
+        <img id="review-photo" alt="The picture you took">
+        <div class="review-nav">
+          <button class="btn ghost" type="button" id="review-prev" aria-label="Previous picture">‹</button>
+          <span id="review-pos">0 of 0</span>
+          <button class="btn ghost" type="button" id="review-next" aria-label="Next picture">›</button>
+          <label>Start with
+            <select id="review-order">
+              <option value="old">first card scanned</option>
+              <option value="new">last card scanned</option>
+            </select>
+          </label>
+          <button class="btn ghost danger" type="button" id="review-discard">Discard picture <kbd>Del</kbd></button>
+        </div>
+        <div class="thumb-strip" id="review-thumbs" aria-label="Pictures waiting"></div>
+      </div>
+
+      <div class="cam-tools" data-modes="single rapid">
+        <label>Outline size
+          <input type="range" id="guide-size" min="40" max="92" step="2" aria-describedby="guide-help">
+        </label>
+        <label id="focus-wrap" hidden>Focus <span class="muted small">near ↔ far</span>
+          <span class="row"><input type="range" id="focus-range"><span class="check"><input type="checkbox" id="focus-auto"> Auto</span></span>
+        </label>
+        <div class="tool" role="group" aria-label="Zoom">
+          <span>Zoom <output id="zoom-value">1.0×</output> <span id="zoom-note" hidden>· small print may be hard to read</span></span>
+          <span class="row">
+            <button class="btn ghost" type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out (− key)">−</button>
+            <input type="range" id="zoom-range" min="1" max="3" step="0.1" value="1" aria-label="Zoom">
+            <button class="btn ghost" type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in (+ key)">+</button>
+          </span>
+        </div>
+        <div class="tool" role="group" aria-label="Low light">
+          <span>Low light <span id="light-note" hidden>· the picture is dark, try this</span></span>
+          <span class="row">
+            <label class="check"><input type="checkbox" id="light-on"> On</label>
+            <input type="range" id="light-range" min="1" max="6" step="0.1" value="1" aria-label="Brightness" title="Brightness" disabled>
+          </span>
+        </div>
+        <span class="muted small" id="cam-res"></span>
+      </div>
+
+      <div class="controls">
+        <div class="segmented" role="radiogroup" aria-label="Card game">
+          <button type="button" role="radio" data-game="auto">Auto-detect</button>
+          <button type="button" role="radio" data-game="pokemon">Pokémon</button>
+          <button type="button" role="radio" data-game="mtg">Magic</button>
+          <button type="button" role="radio" data-game="digimon">Digimon</button>
+          <button type="button" role="radio" data-game="onepiece">One Piece</button>
+        </div>
+        <select id="camera-select" aria-label="Camera" data-modes="single rapid"></select>
+      </div>
+      <div class="box-bar">
+        <label for="box-select" id="box-select-label">Put cards in</label>
+        <select id="box-select" aria-describedby="box-next"></select>
+        <span class="box-next" id="box-next"></span>
+        <button class="btn ghost" type="button" id="box-all" data-modes="review">Use for all waiting</button>
+        <button class="btn ghost" type="button" id="manage-boxes">Manage boxes</button>
+      </div>
+      <div class="box-bar" data-modes="rapid">
+        <label for="rapid-condition">Condition</label>
+        <select id="rapid-condition"></select>
+        <div class="segmented" role="radiogroup" aria-label="Foil or non-foil">
+          <button type="button" role="radio" data-finish="normal">Non-foil</button>
+          <button type="button" role="radio" data-finish="foil">Foil <kbd>F</kbd></button>
+        </div>
+        <button class="btn ghost" type="button" id="rapid-apply" title="Changes the box, condition and foil setting of the picture you just took" disabled>Apply to last picture <kbd>L</kbd></button>
+      </div>
+      <div class="controls" data-modes="rapid">
+        <button class="btn big" id="rapid-toggle" type="button">Pause <kbd>Esc</kbd></button>
+        <button class="btn" id="rapid-shot" type="button" disabled>Take picture now <kbd>Space</kbd></button>
+        <label class="check-inline"><input type="checkbox" id="rapid-sound"> Sound</label>
+      </div>
+      <p class="hint" data-modes="rapid">Hold a card so it fills the outline, or drop cards into a tray under the camera. The picture is taken by itself: when the outline turns green and you hear the beep, go on to the next card. Set the box, condition and foil before the cards they apply to: every picture keeps what was selected when it was taken. Keys: <kbd>F</kbd> foil, <kbd>1</kbd>–<kbd>5</kbd> condition, <kbd>Backspace</kbd> delete the last picture, <kbd>Space</kbd> take a picture yourself, <kbd>Esc</kbd> pause. If your camera has a Focus slider, untick Auto so it doesn't refocus on every card.</p>
+      <p class="hint" data-modes="review"><kbd>Enter</kbd> adds the card and opens the next one. <kbd>Esc</kbd> skips it for now, <kbd>←</kbd> <kbd>→</kbd> move between pictures. Box numbers are given out in the order you add cards, so go through them in the order they'll sit in the box.</p>
+      <div class="controls" data-modes="single">
+        <button class="btn primary big" id="scan-btn" type="button">Scan card <kbd>Space</kbd></button>
+        <label class="btn ghost" for="file-input">Scan a photo…</label>
+        <input type="file" id="file-input" accept="image/*" hidden>
+      </div>
+      <p class="hint" id="guide-help" data-modes="single">Blurry up close? Hold the card farther back, where your camera is sharp, and zoom in until it fills the outline. Wait for the sharpness bar to turn green, then scan. Tilt the card slightly if lights cause glare on the name or the bottom edge.</p>
+    </section>
+
+    <section class="pane confirm-pane" aria-label="Confirm card" aria-live="polite">
+      <div id="empty-state" class="empty">
+        <p class="empty-title">Scan a card to begin</p>
+        <p>The scanner reads the card's name and number, finds it in TCGplayer's catalog, and fills in the price. You check it here before it goes into your sheet.</p>
+      </div>
+
+      <div id="rapid-state" class="rapid-state" hidden>
+        <div class="rapid-head">
+          <div><b id="rapid-count">0</b><span id="rapid-count-label">pictures this run</span></div>
+          <p id="rapid-status" role="status">Waiting for the camera…</p>
+        </div>
+        <div class="rapid-acts">
+          <button class="btn ghost" type="button" id="rapid-empty" disabled title="Use this if the scanner took a picture when there was no card">No card here now</button>
+          <button class="btn ghost" type="button" id="rapid-undo" disabled>Delete last <kbd>Backspace</kbd></button>
+          <button class="btn" type="button" id="rapid-review" disabled>Review pictures</button>
+        </div>
+        <div class="rapid-grid" id="rapid-grid" aria-label="Pictures taken, newest first"></div>
+      </div>
+
+      <div id="review-empty" class="empty" hidden>
+        <p class="empty-title" id="review-empty-title">No pictures waiting</p>
+        <p id="review-empty-text">Use Rapid scan to photograph a stack of cards. They show up here to check and record.</p>
+      </div>
+
+      <div id="busy-state" class="empty" hidden>
+        <div class="spinner"></div>
+        <p class="empty-title" id="busy-text">Reading card…</p>
+      </div>
+
+      <form id="confirm" hidden autocomplete="off">
+        <p class="warn-banner" id="blur-warning" hidden></p>
+        <p class="warn-banner" id="dup-warning" hidden>This looks the same as the picture taken just before it. If it's another copy, add it as usual. If it's the same card photographed twice, discard this picture.</p>
+        <div class="compare">
+          <figure><canvas id="scan-preview"></canvas><figcaption id="scan-caption">Your scan</figcaption></figure>
+          <figure><img id="match-image" alt="Matched card"><figcaption id="match-caption">TCGplayer match</figcaption></figure>
+        </div>
+
+        <div class="candidates-head">
+          <span id="cand-count">Matches</span>
+          <span class="muted" id="ocr-read"></span>
+        </div>
+        <p class="version-note" id="version-note" hidden></p>
+        <div class="candidates" id="candidates"></div>
+
+        <div class="search-row">
+          <input id="search-name" placeholder="Wrong card? Search name" aria-label="Search card name">
+          <input id="search-number" placeholder="# e.g. 025/165" aria-label="Card number" class="narrow">
+          <input id="search-set" placeholder="Set code" aria-label="Set code" class="narrow">
+          <button class="btn" id="search-btn" type="button">Search</button>
+        </div>
+
+        <div class="fields">
+          <label class="wide">Card name<input id="f-name" required></label>
+          <label class="wide">Set<input id="f-set"></label>
+          <label>Set code<input id="f-setcode"></label>
+          <label>Card #<input id="f-number"></label>
+          <label>Rarity<input id="f-rarity"></label>
+          <label>Language
+            <select id="f-language">
+              <option>English</option><option>Japanese</option><option>German</option><option>French</option>
+              <option>Italian</option><option>Spanish</option><option>Portuguese</option><option>Korean</option>
+              <option>Chinese (Simplified)</option><option>Chinese (Traditional)</option><option>Russian</option>
+            </select>
+          </label>
+          <label class="wide">Card type<input id="f-cardtype" placeholder="e.g. Legendary Creature"></label>
+          <label class="wide">Subtype<input id="f-subtype" placeholder="e.g. Human Rogue"></label>
+          <label title="Magic: W U B R G letters, C for colorless. Pokémon: energy type. Digimon and One Piece: the card's color.">Color identity<input id="f-colorid"></label>
+          <label title="Magic: mana value. Digimon: play cost. One Piece: cost.">Mana value / cost<input id="f-mv" inputmode="decimal"></label>
+          <label class="wide">Printing (foil, holo…)<select id="f-printing"></select></label>
+          <label class="wide">Condition
+            <select id="f-condition">
+              <option>Near Mint</option>
+              <option>Lightly Played</option>
+              <option>Moderately Played</option>
+              <option>Heavily Played</option>
+              <option>Damaged</option>
+            </select>
+          </label>
+          <label class="qty" title="Tip: type a number on your keyboard to set this">Quantity
+            <input id="f-qty" inputmode="numeric" value="1" autocomplete="off" aria-describedby="qty-hint">
+          </label>
+          <label class="price">Price each (USD)<input id="f-price" inputmode="decimal"></label>
+          <div class="total wide"><span>Total</span><output id="f-total" for="f-qty f-price">—</output></div>
+          <div class="total wide box-preview"><span id="box-preview-label">Box ID</span><output id="f-boxid">—</output></div>
+        </div>
+        <p class="muted small" id="qty-hint">Have several of this card? Type the number (keys 0–9) and press Enter.</p>
+        <p class="price-note finish-note" id="finish-note" hidden></p>
+        <p class="price-note" id="price-note"></p>
+
+        <div class="actions">
+          <button class="btn primary big" type="submit" id="add-btn">Add to sheet <kbd>Enter</kbd></button>
+          <button class="btn ghost" type="button" id="cancel-btn"><span id="cancel-label">Skip</span> <kbd>Esc</kbd></button>
+          <a id="tcg-link" target="_blank" rel="noopener" class="link">View on TCGplayer ↗</a>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <section class="pane recent">
+    <div class="recent-head">
+      <h2>Added this session</h2>
+      <span id="recent-total" class="muted"></span>
+    </div>
+    <table id="recent-table">
+      <thead><tr><th>Box ID</th><th>Card</th><th>Set</th><th>#</th><th>Printing</th><th>Condition</th><th>Language</th><th class="num">Qty</th><th class="num">Each</th><th class="num">Total</th><th>Saved to</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p class="muted" id="recent-empty">Nothing added yet.</p>
+  </section>
+
+  <dialog id="settings">
+    <form method="dialog" class="settings-body">
+      <h2>Connect your Google Sheet</h2>
+      <ol class="steps">
+        <li>Open the Google Sheet you want cards added to (or create a new one at <a href="https://sheets.new" target="_blank" rel="noopener">sheets.new</a>). Click <b>Extensions → Apps Script</b>.</li>
+        <li>Delete the sample code there and paste the connector script:
+          <div class="row"><button class="btn" type="button" id="copy-script">Copy connector script</button><span class="muted" id="copy-status"></span></div>
+          <p class="muted small">The script includes a private key that only your scanner knows, so nobody else can use it to read or change your sheet.</p>
+        </li>
+        <li>Click <b>Deploy → New deployment</b>. Click the gear next to "Select type" and choose <b>Web app</b>. Set <b>Execute as: Me</b> and <b>Who has access: Anyone</b>, then click <b>Deploy</b>. Google asks you to authorize the script: choose your account, then <b>Advanced → Go to (project name)</b>, and allow.</li>
+        <li>Copy the <b>Web app URL</b> (ends in <code>/exec</code>) and paste it here:
+          <div class="row">
+            <input id="sheet-url" placeholder="https://script.google.com/macros/s/…/exec">
+            <button class="btn primary" type="button" id="save-sheet">Save &amp; test</button>
+          </div>
+          <p id="sheet-status" class="small"></p>
+        </li>
+      </ol>
+      <div class="warn-banner" id="connector-update" hidden>
+        <b>Update the connector</b> (one time, so the scanner can update prices and your sheet gets the newest columns):
+        <ol class="steps">
+          <li>Click <b>Copy connector script</b> above.</li>
+          <li>In your Google Sheet, open <b>Extensions → Apps Script</b>. Select all the old code (Ctrl+A), paste over it (Ctrl+V), and save (Ctrl+S).</li>
+          <li>Click <b>Deploy → Manage deployments</b>, click the pencil (Edit), set <b>Version</b> to <b>New version</b>, and click <b>Deploy</b>. The web app URL stays the same.</li>
+          <li>Come back here and click <b>Save &amp; test</b>. Columns your sheet doesn't have yet (such as Price When Added and Price Updated) are inserted in place, and cards already in the sheet keep their data.</li>
+        </ol>
+      </div>
+      <p class="muted small">Every card you add is also saved to <code id="csv-path">data/collection.csv</code> on this computer, which opens in Excel. If you change the script later, use <b>Deploy → Manage deployments → Edit → New version</b> so the URL stays the same.</p>
+
+      <h2 class="section-gap">Price by condition</h2>
+      <p class="muted small">TCGplayer's free price data has one Market Price per printing, and it mostly comes from Near Mint sales. For other conditions the scanner fills in this percentage of it. Adjust them to match what you see selling on TCGplayer.</p>
+      <div class="pct-grid" id="pct-grid"></div>
+      <div class="row"><button class="btn ghost" type="button" id="pct-reset">Reset to defaults</button></div>
+      <div class="actions end"><button class="btn" value="close">Close</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="boxes-dialog">
+    <form method="dialog" class="settings-body" id="boxes-form">
+      <h2>Storage boxes</h2>
+      <p class="muted small">While a box is selected, each card you add gets that box's next number: box <b>A</b> gives A0001, A0002, … A card added with quantity 16 takes 16 numbers (A0141–A0156), so the number always matches the card's place in the box. Name boxes anything you like. Renaming a box or changing its next number only affects cards added from now on.</p>
+      <table class="box-table">
+        <thead><tr><th>Name</th><th>Next number</th><th>Next card gets</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody id="box-rows"></tbody>
+      </table>
+      <p class="muted small" id="box-empty">No boxes yet. Add your first one below.</p>
+      <h3>Add a box</h3>
+      <div class="row add-box-row">
+        <label>Name<input id="new-box-name" placeholder="e.g. A" maxlength="24" autocomplete="off"></label>
+        <label>Start at number<input id="new-box-next" inputmode="numeric" value="1" autocomplete="off"></label>
+        <button class="btn primary" type="button" id="add-box">Add box</button>
+      </div>
+      <p class="small" id="box-status" role="status"></p>
+      <div class="actions end"><button class="btn" value="close">Close</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="prices-dialog" aria-labelledby="prices-title">
+    <div class="settings-body">
+      <h2 id="prices-title">Update prices</h2>
+      <div class="prices-msg" id="prices-msg" role="status"><span class="spinner" aria-hidden="true"></span><p></p></div>
+      <div id="prices-result" hidden>
+        <p class="prices-sum" id="prices-sum"></p>
+        <p class="muted small">These are TCGplayer's Market Prices of today, times your percentage for each card's condition (see Settings). Untick a card to keep its price, for example one you typed yourself.</p>
+        <div class="price-list">
+          <table>
+            <thead><tr><th><input type="checkbox" id="prices-all" aria-label="All cards"></th><th>Card</th><th class="num">Qty</th><th class="num">Price now</th><th class="num">New price</th><th class="num">Total change</th></tr></thead>
+            <tbody id="prices-rows"></tbody>
+          </table>
+        </div>
+      </div>
+      <p class="muted small" id="prices-rest" hidden></p>
+      <div class="actions end">
+        <button class="btn" type="button" id="prices-settings" hidden>Open Settings</button>
+        <button class="btn" type="button" id="prices-close">Close</button>
+        <button class="btn primary" type="button" id="prices-apply" hidden></button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" role="status"></div>
+  <script src="/watch.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
